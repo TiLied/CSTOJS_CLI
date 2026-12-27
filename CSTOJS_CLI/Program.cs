@@ -9,6 +9,7 @@ using System.Text;
 using CSharpToJavaScript.Utils;
 using System;
 using System.Threading;
+using System.Reflection;
 
 namespace CSTOJS_CLI;
 
@@ -78,16 +79,41 @@ Note: The name of the file can be anything as long as the file ends with xml and
 			{
 				(result) =>
 				{
-					if (!File.Exists(result.GetValue<string>("--project")))
-						result.AddError($"Path to the project file does not exists: '{result.GetValue<string>("--project")}'");
+					string _path = result.GetValue<string>("--project") ?? "./cstojs_options.xml";
+					
+					if (!File.Exists(_path))
+						result.AddError($"Path to the project file does not exists: '{_path}'");
 				}
 			}
 		};
+		Option<string> differentDLL = new("--different-dll", "-dd")
+		{
+			HelpName = "path-to-dll",
+			Description = @"Translate using a different CSharpToJavaScript.dll.
+Note: This option is only useful for debugging/testing upcoming CSharpToJavaScript versions, it is not intended for older CSharpToJavaScript versions. 
+Note: To make it work properly, the option 'CustomPathToDLLs' in the --project file needs to be specified for that DLL.
+Also, it is slower because of reflection.",
+			DefaultValueFactory = (r) => { return string.Empty; },
+			Validators =
+			{
+				(result) =>
+				{
+					string? _path = result.GetValue<string>("--different-dll") ?? string.Empty;
 
+					if (!File.Exists(_path))
+						result.AddError($"CSharpToJavaScript.dll does not exists: '{_path}'");
+						
+					if (!_path.EndsWith("CSharpToJavaScript.dll"))
+						result.AddError($"DLL must be CSharpToJavaScript.dll! Is is: '{_path}'");
+				}
+			}
+		};
+		
 		Command translateCommand = new("translate", "Translate specified files in the --project file.");
 		translateCommand.SetAction(TranslateAction);
 		translateCommand.Options.Add(projectPath);
-
+		translateCommand.Options.Add(differentDLL);
+		
 		Option<int> delayWatch = new("--delay", "-d")
 		{
 			HelpName = "ms",
@@ -110,6 +136,7 @@ Note: The --project file is not being monitored, so any changes to it require th
 		watchCommand.SetAction(WatchAction);
 		watchCommand.Options.Add(projectPath);
 		watchCommand.Options.Add(delayWatch);
+		watchCommand.Options.Add(differentDLL);
 		
 		//
 		//
@@ -303,7 +330,7 @@ Note: The --project file is not being monitored, so any changes to it require th
 		doc.AppendChild(root);
 		doc.Save($"{name}.xml");
 
-		Log.InfoLine($"Init ended! You may want to add the CSharpToJavaScript package to the c# project.");
+		Log.InfoLine($"Init ended! You may want to add the CSharpToJavaScript package to a c# project.");
 	}
 	public static void SetupAction(ParseResult result)
 	{
@@ -694,7 +721,7 @@ Note: The --project file is not being monitored, so any changes to it require th
 	public static async Task TranslateAction(ParseResult result)
 	{
 		SetupLog(result);
-		
+
 		XMLData data = ReadXML(result);
 		if (data.Error)
 			return;
@@ -705,18 +732,39 @@ Note: The --project file is not being monitored, so any changes to it require th
 			return;
 		}
 
-		FileData2[] translatedFiles = (FileData2[])CSTOJS.Translate(data.Files.ToArray());
+		string differentDLL = result.GetValue<string>("--different-dll") ?? string.Empty;
 
+		FileData2[] translatedFiles = new FileData2[data.Files.Count];
+
+		if (differentDLL == string.Empty)
+			translatedFiles = (FileData2[])CSTOJS.Translate(data.Files.ToArray());
+		else
+			translatedFiles = ReflectionTranslate(differentDLL, data.Files);
+		
 		for (int i = 0; i < translatedFiles.Length; i++)
 		{
 			string pathCombined = Path.Combine(data.OutputPath, translatedFiles[i].FileName);
+
 			await File.WriteAllTextAsync(pathCombined, translatedFiles[i].TranslatedStr);
 
-			if (translatedFiles[i].OptionsForFile.Debug)
+			if (translatedFiles[i].Reflection_OptionsForFile == null)
 			{
-				for (int j = 0; j < translatedFiles[i].DebugStrings.Length; j++)
+				if (translatedFiles[i].OptionsForFile.Debug)
 				{
-					await File.WriteAllTextAsync(pathCombined + $".{j}.cstojs", translatedFiles[i].DebugStrings[j]);
+					for (int j = 0; j < translatedFiles[i].DebugStrings.Length; j++)
+					{
+						await File.WriteAllTextAsync(pathCombined + $".{j}.cstojs", translatedFiles[i].DebugStrings[j]);
+					}
+				}
+			}
+			else
+			{
+				if (((dynamic)translatedFiles[i].Reflection_OptionsForFile!).Debug)
+				{
+					for (int j = 0; j < translatedFiles[i].DebugStrings.Length; j++)
+					{
+						await File.WriteAllTextAsync(pathCombined + $".{j}.cstojs", translatedFiles[i].DebugStrings[j]);
+					}
 				}
 			}
 		}
@@ -740,7 +788,9 @@ Note: The --project file is not being monitored, so any changes to it require th
 			Log.ErrorLine($"No files specified in the '{projectPath}'.");
 			return;
 		}
-
+		
+		string differentDLL = result.GetValue<string>("--different-dll") ?? string.Empty;
+		
 		Log.InfoLine("Press ctrl+c to end watching.");
 		Console.CancelKeyPress += Exit;
 
@@ -762,20 +812,38 @@ Note: The --project file is not being monitored, so any changes to it require th
 					try
 					{
 						data.Files[i].SourceStr = File.ReadAllText(data.Files[i].SourceFilePath);
-
-						FileData2[] _translatedFiles = (FileData2[])CSTOJS.Translate(data.Files.ToArray());
+						
+						FileData2[] _translatedFiles = new FileData2[data.Files.Count];
+						
+						if (differentDLL == string.Empty)
+							_translatedFiles = (FileData2[])CSTOJS.Translate(data.Files.ToArray());
+						else
+							_translatedFiles = ReflectionTranslate(differentDLL, data.Files);
 
 						string _pathCombined = Path.Combine(data.OutputPath, _translatedFiles[i].FileName);
 						await File.WriteAllTextAsync(_pathCombined, _translatedFiles[i].TranslatedStr);
 
-						if (_translatedFiles[i].OptionsForFile.Debug)
+						if (_translatedFiles[i].Reflection_OptionsForFile == null)
 						{
-							for (int j = 0; j < _translatedFiles[i].DebugStrings.Length; j++)
+							if (_translatedFiles[i].OptionsForFile.Debug)
 							{
-								await File.WriteAllTextAsync(_pathCombined + $".{j}.cstojs", _translatedFiles[i].DebugStrings[j]);
+								for (int j = 0; j < _translatedFiles[i].DebugStrings.Length; j++)
+								{
+									await File.WriteAllTextAsync(_pathCombined + $".{j}.cstojs", _translatedFiles[i].DebugStrings[j]);
+								}
 							}
 						}
-
+						else
+						{
+							if (((dynamic)_translatedFiles[i].Reflection_OptionsForFile!).Debug)
+							{
+								for (int j = 0; j < _translatedFiles[i].DebugStrings.Length; j++)
+								{
+									await File.WriteAllTextAsync(_pathCombined + $".{j}.cstojs", _translatedFiles[i].DebugStrings[j]);
+								}
+							}
+						}
+						
 						Log.InfoLine($"--- Directory: {Path.GetFullPath(data.OutputPath)}");
 						Log.InfoLine($"--- --- File: {_translatedFiles[i].FileName}");
 
@@ -1158,7 +1226,111 @@ Note: The --project file is not being monitored, so any changes to it require th
 		doc.Save(projectPath);
 	}
 
+	private static FileData2[] ReflectionTranslate(string pathToDLL, List<FileData2> files)
+	{
+		Assembly assembly = Assembly.LoadFile(pathToDLL);
+		MethodInfo translateMethod = assembly.GetType("CSharpToJavaScript.CSTOJS").GetMethods()[1];
+		Type? fileDataType = assembly.GetType("CSharpToJavaScript.FileData");
 
+		if (fileDataType == null)
+		{
+			Log.ErrorLine($"Could not get type of 'CSharpToJavaScript.FileData'. DLL path: {pathToDLL}");
+			return [];
+		}
+
+		Array fileDatas = Array.CreateInstance(fileDataType, files.Count);
+
+		for (int i = 0; i < files.Count; i++)
+		{
+			dynamic? _instanceFileData = assembly.CreateInstance("CSharpToJavaScript.FileData");
+			if (_instanceFileData == null)
+			{
+				Log.ErrorLine($"Could not create an instance of 'FileData', returning, use built-in or specify different path. DLL path: {pathToDLL}");
+				return [];
+			}
+
+			if (fileDataType.GetProperty("FileName") != null)
+				_instanceFileData.FileName = files[i].FileName;
+			else
+			{
+				Log.ErrorLine($"'FileName' does not exists, returning, use built-in or specify different path. DLL path: {pathToDLL}");
+				return [];
+			}
+
+			if (fileDataType.GetProperty("OptionsForFile") != null)
+			{
+				dynamic? _instanceOptionsForFile = assembly.CreateInstance("CSharpToJavaScript.CSTOJSOptions");
+				Type? _cstojsOptionsType = assembly.GetType("CSharpToJavaScript.CSTOJSOptions");
+
+				if (_instanceOptionsForFile == null)
+				{
+					Log.WarningLine($"Could not create an instance of 'CSTOJSOptions', options will be default. DLL path: {pathToDLL}");
+				}
+				else
+				{
+					if (_cstojsOptionsType.GetProperty("Debug") != null)
+						_instanceOptionsForFile.Debug = files[i].OptionsForFile.Debug;
+					if (_cstojsOptionsType.GetProperty("DisableDiagnostics") != null)
+						_instanceOptionsForFile.DisableDiagnostics = files[i].OptionsForFile.DisableDiagnostics;
+					if (_cstojsOptionsType.GetProperty("UseVarOverLet") != null)
+						_instanceOptionsForFile.UseVarOverLet = files[i].OptionsForFile.UseVarOverLet;
+					if (_cstojsOptionsType.GetProperty("KeepBraceOnTheSameLine") != null)
+						_instanceOptionsForFile.KeepBraceOnTheSameLine = files[i].OptionsForFile.KeepBraceOnTheSameLine;
+					if (_cstojsOptionsType.GetProperty("NormalizeWhitespace") != null)
+						_instanceOptionsForFile.NormalizeWhitespace = files[i].OptionsForFile.NormalizeWhitespace;
+					if (_cstojsOptionsType.GetProperty("MakePropertiesEnumerable") != null)
+						_instanceOptionsForFile.MakePropertiesEnumerable = files[i].OptionsForFile.MakePropertiesEnumerable;
+					if (_cstojsOptionsType.GetProperty("DisableTranslation") != null)
+						_instanceOptionsForFile.DisableTranslation = files[i].OptionsForFile.DisableTranslation;
+					if (_cstojsOptionsType.GetProperty("DisableNameOfProcessing") != null)
+						_instanceOptionsForFile.DisableNameOfProcessing = files[i].OptionsForFile.DisableNameOfProcessing;
+
+					if (_cstojsOptionsType.GetProperty("EnableModules") != null)
+						_instanceOptionsForFile.EnableModules = files[i].OptionsForFile.EnableModules;
+
+					if (_cstojsOptionsType.GetProperty("CustomPathToDLLs") != null)
+						_instanceOptionsForFile.CustomPathToDLLs = files[i].OptionsForFile.CustomPathToDLLs;
+
+					if (_cstojsOptionsType.GetProperty("CustomCSNamesToJS") != null)
+						_instanceOptionsForFile.CustomCSNamesToJS = files[i].OptionsForFile.CustomCSNamesToJS;
+
+					if (_cstojsOptionsType.GetProperty("AddSBAtTheTop") != null)
+						_instanceOptionsForFile.AddSBAtTheTop = files[i].OptionsForFile.AddSBAtTheTop;
+					if (_cstojsOptionsType.GetProperty("AddSBAtTheBottom") != null)
+						_instanceOptionsForFile.AddSBAtTheBottom = files[i].OptionsForFile.AddSBAtTheBottom;
+
+					_instanceFileData.OptionsForFile = _instanceOptionsForFile;
+				}
+			}
+			else
+				Log.WarningLine($"'OptionsForFile' does not exists, options will be default. DLL path: {pathToDLL}");
+
+
+			if (fileDataType.GetProperty("SourceStr") != null)
+				_instanceFileData.SourceStr = files[i].SourceStr;
+			else
+			{
+				Log.ErrorLine($"'SourceStr' does not exists, returning, use built-in or specify different path. DLL path: {pathToDLL}");
+				return [];
+			}
+
+			fileDatas.SetValue(_instanceFileData, i);
+		}
+
+		dynamic[] translatedFiles = (dynamic[])translateMethod.Invoke(null, new object[2] { fileDatas, null });
+
+		FileData2[] fileData2 = new FileData2[translatedFiles.Length];
+		for (int i = 0; i < translatedFiles.Length; i++)
+		{
+			fileData2[i] = files[i];
+
+			fileData2[i].Reflection_OptionsForFile = translatedFiles[i].OptionsForFile;
+
+			fileData2[i].TranslatedStr = translatedFiles[i].TranslatedStr;
+			fileData2[i].DebugStrings = translatedFiles[i].DebugStrings;
+		}
+		return fileData2;
+	}
 	private static XmlNode? GetElement(XmlNodeList list, string attrName = "", string attrValue = "")
 	{
 		for (int i = 0; i < list.Count; i++)
@@ -1189,12 +1361,13 @@ public class XMLData
 {
 	public List<FileData2> Files { get; set; } = new();
 	public string OutputPath { get; set; } = string.Empty;
-	public bool Error = false;
+	public bool Error { get; set; } = false;
 
 	public XMLData() { }
 
 }
 public class FileData2 : FileData
 {
-	public string SourceFilePath = string.Empty;
+	public string SourceFilePath { get; set; } = string.Empty;
+	public object? Reflection_OptionsForFile { get; set; } = null;
 }
