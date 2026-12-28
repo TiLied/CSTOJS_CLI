@@ -98,13 +98,16 @@ Also, it is slower because of reflection.",
 			{
 				(result) =>
 				{
-					string? _path = result.GetValue<string>("--different-dll") ?? string.Empty;
+					string _path = result.GetValue<string>("--different-dll") ?? string.Empty;
+					
+					if(_path != string.Empty)
+					{
+						if (!File.Exists(_path))
+							result.AddError($"CSharpToJavaScript.dll does not exists: '{_path}'");
 
-					if (!File.Exists(_path))
-						result.AddError($"CSharpToJavaScript.dll does not exists: '{_path}'");
-						
-					if (!_path.EndsWith("CSharpToJavaScript.dll"))
-						result.AddError($"DLL must be CSharpToJavaScript.dll! Is is: '{_path}'");
+						if (!_path.EndsWith("CSharpToJavaScript.dll"))
+							result.AddError($"DLL must be CSharpToJavaScript.dll! Is is: '{_path}'");
+					}
 				}
 			}
 		};
